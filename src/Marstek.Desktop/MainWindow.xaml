@@ -131,7 +131,8 @@
             <TextBox x:Name="PortBox" Width="80" Margin="8,0" AutomationProperties.Name="Порт" />
             <Button Content="Підключити" Click="OnConnect" />
             <Button x:Name="FindButton" Content="Знайти" Margin="8,0,20,0" Click="OnFind" />
-            <CheckBox x:Name="AutostartBox" Content="Запускати з Windows" Click="OnAutostart" />
+            <CheckBox x:Name="AutostartBox" Content="Запускати з Windows" />
+            <CheckBox x:Name="PinBox" Content="Завжди видно в треї" Margin="16,0,0,0" />
         </WrapPanel>
     </Grid>
 </Window>

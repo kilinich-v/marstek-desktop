@@ -28,6 +28,12 @@ public partial class MainWindow : Window
         HostBox.Text = _settings.Host;
         PortBox.Text = _settings.Port.ToString();
         AutostartBox.IsChecked = Autostart.IsEnabled;
+        PinBox.IsChecked = TrayPin.IsPinned;
+        // Checked and Unchecked, unlike Click, also fire for screen readers.
+        AutostartBox.Checked += OnAutostart;
+        AutostartBox.Unchecked += OnAutostart;
+        PinBox.Checked += OnPin;
+        PinBox.Unchecked += OnPin;
     }
 
     public async void Start()
@@ -275,4 +281,14 @@ public partial class MainWindow : Window
     }
 
     private void OnAutostart(object sender, RoutedEventArgs e) => Autostart.IsEnabled = AutostartBox.IsChecked == true;
+
+    private void OnPin(object sender, RoutedEventArgs e)
+    {
+        var wanted = PinBox.IsChecked == true;
+        if (wanted == TrayPin.IsPinned || TrayPin.TrySet(wanted)) return;
+        PinBox.IsChecked = TrayPin.IsPinned;
+        MessageBox.Show(this,
+            "Windows не дозволила змінити показ іконки. Натисніть стрілку ^ біля годинника й перетягніть іконку на панель завдань.",
+            "Іконка в треї", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 }

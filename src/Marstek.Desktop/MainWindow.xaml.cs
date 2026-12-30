@@ -1,0 +1,278 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Marstek.Core;
+
+namespace Marstek.Desktop;
+
+public partial class MainWindow : Window
+{
+    private readonly string _settingsPath;
+    private readonly string _historyFolder;
+    private readonly Settings _settings;
+    private readonly HistoryStore _history;
+    private readonly TrayIcon _tray;
+    private StationMonitor? _monitor;
+    private bool _exiting;
+
+    public MainWindow(string dataFolder)
+    {
+        InitializeComponent();
+        _settingsPath = Path.Combine(dataFolder, "settings.json");
+        _historyFolder = Path.Combine(dataFolder, "history");
+        _settings = Settings.Load(_settingsPath);
+        _history = new(_historyFolder);
+        _tray = new(ShowFromTray, () => _ = RefreshAsync(), Exit);
+        HostBox.Text = _settings.Host;
+        PortBox.Text = _settings.Port.ToString();
+        AutostartBox.IsChecked = Autostart.IsEnabled;
+    }
+
+    public async void Start()
+    {
+        DrawHistory();
+        if (string.IsNullOrWhiteSpace(_settings.Host)) await FindAsync();
+        else Connect(_settings.Host, _settings.Port);
+    }
+
+    public void ShowFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        DrawHistory();
+    }
+
+    public void DisposeTray() => _tray.Dispose();
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        if (WindowState == WindowState.Minimized) HideToTray();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_exiting)
+        {
+            e.Cancel = true;
+            HideToTray();
+        }
+        base.OnClosing(e);
+    }
+
+    private void HideToTray()
+    {
+        Hide();
+        if (_settings.TrayHintShown) return;
+        _tray.Notify("Marstek працює в треї", "Щоб закрити додаток, виберіть «Вийти» в меню іконки.");
+        _settings.TrayHintShown = true;
+        SaveSettings();
+    }
+
+    private void Exit()
+    {
+        _exiting = true;
+        _monitor?.Dispose();
+        Application.Current.Shutdown();
+    }
+
+    private void Connect(string host, int port)
+    {
+        _monitor?.Dispose();
+        var monitor = new StationMonitor(new MarstekClient(host, port));
+        monitor.Polled += ok => { if (monitor == _monitor) OnPolled(monitor, ok); };
+        _monitor = monitor;
+        StatusText.Text = $"Підключення до {host}…";
+        RefreshButton.IsEnabled = true;
+        ControlPanel.IsEnabled = false;
+        _ = monitor.RunAsync();
+    }
+
+    private void OnPolled(StationMonitor monitor, bool ok)
+    {
+        if (monitor.Device is { } device)
+        {
+            DeviceText.Text = $"Marstek {device.Model}, прошивка {device.Firmware}";
+            UpsButton.IsEnabled = device.SupportsUps;
+            UpsButton.ToolTip = device.SupportsUps ? null : "Потрібна прошивка 150 або новіша";
+        }
+        ControlPanel.IsEnabled = ok;
+
+        var last = monitor.Last;
+        var stale = !ok;
+        StatusText.Text = ok
+            ? $"На зв’язку, оновлено о {last!.Time:HH:mm:ss}"
+            : $"{monitor.Error} {(last is null ? "Перевірте IP і чи ввімкнено Local API." : $"Останні дані о {last.Time:HH:mm:ss}.")}";
+
+        var energy = last?.Energy;
+        SocText.Text = Display.Percent(energy?.Soc);
+        SocBar.Value = energy?.Soc ?? 0;
+        StoredText.Text = energy is null ? "" : $"{Display.KiloWattHours(energy.StoredWh)} з {Display.KiloWattHours(energy.CapacityWh)}";
+        BatteryLabel.Text = energy?.BatteryOutW switch { > 5 => "Батарея: розряд", < -5 => "Батарея: заряджання", _ => "Батарея" };
+        BatteryText.Text = Display.Watts(Math.Abs(energy?.BatteryOutW ?? double.NaN) is var w && double.IsNaN(w) ? null : w);
+        GridLabel.Text = energy?.GridW switch { > 5 => "Мережа: віддача", < -5 => "Мережа: споживання", _ => "Мережа" };
+        GridText.Text = Display.Watts(energy?.GridW is { } g ? Math.Abs(g) : null);
+        BackupText.Text = Display.Watts(energy?.BackupW);
+        ModeText.Text = Display.Mode(last?.Mode);
+
+        _tray.Update(energy?.Soc, stale, energy is null
+            ? "Marstek: немає зв’язку"
+            : $"Marstek {Display.Percent(energy.Soc)}, {Display.KiloWattHours(energy.StoredWh)}\n{Display.Battery(energy.BatteryOutW)}"
+              + (stale ? $"\nНемає зв’язку з {last!.Time:HH:mm}" : ""));
+
+        if (!ok) return;
+        try { _history.Append(new(last!.Time, energy!.Soc, energy.BatteryOutW, energy.GridW, energy.BackupW)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text += $". Історію не записано: {e.Message}"; }
+        if (IsVisible) DrawHistory();
+    }
+
+    private void DrawHistory()
+    {
+        var hours = int.Parse((string)((ComboBoxItem)RangeBox.SelectedItem).Tag);
+        var now = DateTimeOffset.Now;
+        try { Chart.Show(_history.Load(now.AddHours(-hours), now), now.AddHours(-hours), now); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text = $"Не вдалося прочитати історію: {e.Message}"; }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_monitor is null) return;
+        RefreshButton.IsEnabled = false;
+        try { await _monitor.RefreshAsync(); }
+        catch (OperationCanceledException) { }
+        finally { RefreshButton.IsEnabled = true; }
+    }
+
+    private async Task FindAsync()
+    {
+        FindButton.IsEnabled = false;
+        StatusText.Text = "Шукаю станцію в мережі…";
+        try
+        {
+            if (!TryReadPort(out var port)) return;
+            var found = await Discovery.FindAsync(port);
+            if (found.Count == 0)
+            {
+                StatusText.Text = "Станцію не знайдено. Увімкніть Local API у застосунку Marstek або введіть IP вручну.";
+                return;
+            }
+            HostBox.Text = found[0].Host;
+            SaveAndConnect(found[0].Host, port);
+        }
+        finally { FindButton.IsEnabled = true; }
+    }
+
+    private bool TryReadPort(out int port)
+    {
+        if (int.TryParse(PortBox.Text, out port) && port is > 0 and <= 65535) return true;
+        StatusText.Text = "Порт має бути числом від 1 до 65535.";
+        return false;
+    }
+
+    private void SaveAndConnect(string host, int port)
+    {
+        _settings.Host = host;
+        _settings.Port = port;
+        SaveSettings();
+        Connect(host, port);
+    }
+
+    private void SaveSettings()
+    {
+        try { _settings.Save(_settingsPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text = $"Налаштування не збережено: {e.Message}"; }
+    }
+
+    /// <summary>Asks for confirmation, sends the command and reads the result back.</summary>
+    private async Task<bool> ApplyAsync(Func<ModeCommand> create, string question)
+    {
+        if (_monitor is not { } monitor) return false;
+        ModeCommand command;
+        try { command = create(); }
+        catch (ArgumentException e)
+        {
+            CommandText.Text = FirstLine(e.Message);
+            return false;
+        }
+        if (MessageBox.Show(this, question, "Підтвердьте зміну режиму", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+            != MessageBoxResult.Yes) return false;
+
+        ControlPanel.IsEnabled = false;
+        CommandText.Text = "Надсилаю команду…";
+        var sent = false;
+        try
+        {
+            await monitor.Client.SetModeAsync(command);
+            sent = true;
+            CommandText.Text = $"Станція прийняла режим «{Display.Mode(command.Mode)}» о {DateTime.Now:HH:mm:ss}.";
+        }
+        catch (StationTimeoutException) { CommandText.Text = "Станція не підтвердила команду. Перевірте режим вище, перш ніж повторювати."; }
+        catch (StationException e) { CommandText.Text = $"Режим не змінено. {e.Message}"; }
+        finally { ControlPanel.IsEnabled = true; }
+        await RefreshAsync();
+        return sent;
+    }
+
+    // ArgumentException appends the parameter name to its message.
+    private static string FirstLine(string message)
+    {
+        var end = message.IndexOf(" (Parameter", StringComparison.Ordinal);
+        return end < 0 ? message : message[..end];
+    }
+
+    private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private async void OnFind(object sender, RoutedEventArgs e) => await FindAsync();
+    private async void OnAuto(object sender, RoutedEventArgs e) => await ApplyAsync(ModeCommand.Auto, "Перемкнути станцію в режим «Авто»?");
+    private async void OnAi(object sender, RoutedEventArgs e) => await ApplyAsync(ModeCommand.Ai, "Перемкнути станцію в режим «AI»?");
+    private async void OnUps(object sender, RoutedEventArgs e) => await ApplyAsync(ModeCommand.Ups, "Перемкнути станцію в режим «UPS»?");
+
+    private async void OnPassive(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(WattsBox.Text, out var watts) || watts < 0 || !int.TryParse(MinutesBox.Text, out var minutes))
+        {
+            CommandText.Text = "Введіть потужність і тривалість цілими додатними числами.";
+            return;
+        }
+        if (DirectionBox.SelectedIndex == 0) watts = -watts;
+        await ApplyAsync(() => ModeCommand.Passive(watts, TimeSpan.FromMinutes(minutes)),
+            $"Перемкнути станцію на задану потужність: {Display.Command(watts)} протягом {minutes} хв?");
+    }
+
+    private async void OnSchedule(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ScheduleWindow(_settings.Schedule) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        var slot = dialog.Slot!;
+        var action = slot.Enabled
+            ? $"Період {slot.Index + 1}: {slot.Start:HH:mm}–{slot.End:HH:mm}, {Display.Command(slot.Watts)}."
+            : $"Період {slot.Index + 1} буде вимкнено.";
+        if (!await ApplyAsync(() => ModeCommand.Manual(slot),
+            $"{action}\n\nСтанція перейде в режим «Розклад», а період {slot.Index + 1}, заданий у телефоні, буде замінено. Продовжити?")) return;
+        _settings.Schedule.RemoveAll(s => s.Index == slot.Index);
+        _settings.Schedule.Add(slot);
+        SaveSettings();
+    }
+
+    private void OnConnect(object sender, RoutedEventArgs e)
+    {
+        var host = HostBox.Text.Trim();
+        if (host.Length == 0) StatusText.Text = "Введіть IP станції.";
+        else if (TryReadPort(out var port)) SaveAndConnect(host, port);
+    }
+
+    private void OnRangeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsInitialized) DrawHistory();
+    }
+
+    private void OnOpenHistory(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(_historyFolder);
+        Process.Start(new ProcessStartInfo(_historyFolder) { UseShellExecute = true });
+    }
+
+    private void OnAutostart(object sender, RoutedEventArgs e) => Autostart.IsEnabled = AutostartBox.IsChecked == true;
+}

@@ -8,5 +8,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Marstek.Emulator/Marstek.Emulator.csproj" />
+    <Project Path="tools/Marstek.SceneRenderer/Marstek.SceneRenderer.csproj" />
   </Folder>
 </Solution>

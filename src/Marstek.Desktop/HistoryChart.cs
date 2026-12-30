@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using Marstek.Core;
 
 namespace Marstek.Desktop;
@@ -17,6 +18,12 @@ public sealed class HistoryChart : FrameworkElement
     private DateTimeOffset _from, _to;
     private Point? _mouse;
 
+    /// <summary>Share of the time axis already drawn, animated from 0 to 1.</summary>
+    public static readonly DependencyProperty RevealProperty = DependencyProperty.Register(
+        nameof(Reveal), typeof(double), typeof(HistoryChart), new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public double Reveal { get => (double)GetValue(RevealProperty); set => SetValue(RevealProperty, value); }
+
     public HistoryChart()
     {
         MouseMove += (_, e) => { _mouse = e.GetPosition(this); InvalidateVisual(); };
@@ -24,9 +31,11 @@ public sealed class HistoryChart : FrameworkElement
         ClipToBounds = true;
     }
 
-    public void Show(IReadOnlyList<HistoryPoint> points, DateTimeOffset from, DateTimeOffset to)
+    public void Show(IReadOnlyList<HistoryPoint> points, DateTimeOffset from, DateTimeOffset to, bool animate)
     {
         (_points, _from, _to) = (points, from, to);
+        if (animate && SystemParameters.ClientAreaAnimation)
+            BeginAnimation(RevealProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(900)) { EasingFunction = new CubicEase() });
         InvalidateVisual();
     }
 
@@ -40,7 +49,8 @@ public sealed class HistoryChart : FrameworkElement
         var muted = Brush(dark ? "#9c9c9c" : "#666666");
         var grid = Pen(dark ? "#303030" : "#e7e7e7", 1);
         var axis = Pen(dark ? "#474747" : "#c2c2c2", 1);
-        var line = Pen(dark ? "#338ced" : "#257de0", 2);
+        var charge = Pen(dark ? "#00a888" : "#00b894", 2);
+        var watts = Pen(dark ? "#338ced" : "#257de0", 2);
 
         var plotHeight = (ActualHeight - 2 * TitleHeight - Gap - AxisHeight) / 2;
         var width = ActualWidth - Left - Right;
@@ -52,8 +62,8 @@ public sealed class HistoryChart : FrameworkElement
 
         var values = _points.Where(p => p.BatteryW is not null).Select(p => p.BatteryW!.Value).ToList();
         var (low, high, step) = Scale(values);
-        Plot(dc, soc, 0, 100, 50, p => p.Soc, grid, axis, line, muted);
-        Plot(dc, power, low, high, step, p => p.BatteryW, grid, axis, line, muted);
+        Plot(dc, soc, 0, 100, 50, p => p.Soc, grid, axis, charge, muted);
+        Plot(dc, power, low, high, step, p => p.BatteryW, grid, axis, watts, muted);
         TimeAxis(dc, power, muted);
 
         if (_points.Count == 0)
@@ -61,7 +71,7 @@ public sealed class HistoryChart : FrameworkElement
             Text(dc, "Дані з’являться після перших опитувань", soc.X + 12, soc.Y + soc.Height / 2 - 8, muted, 12);
             return;
         }
-        Hover(dc, soc, power, low, high, ink, axis, line, dark);
+        Hover(dc, soc, power, low, high, ink, axis, charge, watts, dark);
     }
 
     private static (double Low, double High, double Step) Scale(List<double> values)
@@ -88,28 +98,52 @@ public sealed class HistoryChart : FrameworkElement
             dc.DrawText(label, new(plot.X - 8 - label.Width, y - label.Height / 2));
         }
 
+        dc.PushClip(new RectangleGeometry(new Rect(plot.X - 2, plot.Y - 2, (plot.Width + 4) * Reveal, plot.Height + 4)));
+        var color = ((SolidColorBrush)line.Brush).Color;
+        var zero = Y(0, low, high, plot);
+        // The fill is strongest at the line and fades towards zero, above and below it.
+        var fill = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new(0, plot.Y), EndPoint = new(0, plot.Bottom) };
+        fill.GradientStops.Add(new(color with { A = 90 }, 0));
+        fill.GradientStops.Add(new(color with { A = 8 }, (zero - plot.Y) / plot.Height));
+        fill.GradientStops.Add(new(color with { A = 90 }, 1));
+        foreach (var run in Runs(value))
+        {
+            var points = run.Select(p => new Point(X(p.Time, plot), Y(p.Value, low, high, plot))).ToList();
+            // A lone reading still gets a visible dot.
+            if (points.Count == 1) points.Add(new(points[0].X + 0.1, points[0].Y));
+            dc.DrawGeometry(fill, null, Shape([new(points[0].X, zero), .. points, new(points[^1].X, zero)], true));
+            dc.DrawGeometry(null, line, Shape(points, false));
+        }
+        dc.Pop();
+    }
+
+    /// <summary>Splits the data where readings are missing, so a gap stays a gap.</summary>
+    private IEnumerable<List<(DateTimeOffset Time, double Value)>> Runs(Func<HistoryPoint, double?> value)
+    {
+        var run = new List<(DateTimeOffset Time, double Value)>();
+        foreach (var p in _points)
+        {
+            var v = value(p);
+            if (run.Count > 0 && (v is null || p.Time - run[^1].Time > MaxGap))
+            {
+                yield return run;
+                run = [];
+            }
+            if (v is { } known) run.Add((p.Time, known));
+        }
+        if (run.Count > 0) yield return run;
+    }
+
+    private static StreamGeometry Shape(IReadOnlyList<Point> points, bool filled)
+    {
         var geometry = new StreamGeometry();
         using (var g = geometry.Open())
         {
-            HistoryPoint? previous = null;
-            foreach (var p in _points)
-            {
-                if (value(p) is not { } v) { previous = null; continue; }
-                var at = new Point(X(p.Time, plot), Y(v, low, high, plot));
-                // A gap in the data stays a gap; a lone reading still gets a visible dot.
-                if (previous is null || p.Time - previous.Time > MaxGap)
-                {
-                    g.BeginFigure(at, false, false);
-                    g.LineTo(new(at.X + 0.1, at.Y), true, true);
-                }
-                else g.LineTo(at, true, true);
-                previous = p;
-            }
+            g.BeginFigure(points[0], filled, filled);
+            g.PolyLineTo([.. points.Skip(1)], true, true);
         }
         geometry.Freeze();
-        dc.PushClip(new RectangleGeometry(Rect.Inflate(plot, 2, 2)));
-        dc.DrawGeometry(null, line, geometry);
-        dc.Pop();
+        return geometry;
     }
 
     private void TimeAxis(DrawingContext dc, Rect plot, Brush muted)
@@ -124,7 +158,7 @@ public sealed class HistoryChart : FrameworkElement
         }
     }
 
-    private void Hover(DrawingContext dc, Rect soc, Rect power, double low, double high, Brush ink, Pen axis, Pen line, bool dark)
+    private void Hover(DrawingContext dc, Rect soc, Rect power, double low, double high, Brush ink, Pen axis, Pen charge, Pen watts, bool dark)
     {
         if (_mouse is not { } mouse || mouse.X < soc.X || mouse.X > soc.Right) return;
         var nearest = _points.MinBy(p => Math.Abs(X(p.Time, soc) - mouse.X))!;
@@ -134,8 +168,8 @@ public sealed class HistoryChart : FrameworkElement
         dc.DrawLine(axis, new(x, soc.Y), new(x, power.Bottom));
         var surface = Brush(dark ? "#2b2b2b" : "#ffffff");
         var ring = new Pen(surface, 2);
-        if (nearest.Soc is { } s) dc.DrawEllipse(line.Brush, ring, new(x, Y(s, 0, 100, soc)), 5, 5);
-        if (nearest.BatteryW is { } w) dc.DrawEllipse(line.Brush, ring, new(x, Y(w, low, high, power)), 5, 5);
+        if (nearest.Soc is { } s) dc.DrawEllipse(charge.Brush, ring, new(x, Y(s, 0, 100, soc)), 5, 5);
+        if (nearest.BatteryW is { } w) dc.DrawEllipse(watts.Brush, ring, new(x, Y(w, low, high, power)), 5, 5);
 
         var text = Format($"{nearest.Time.ToLocalTime().ToString("dd.MM HH:mm", Uk)}\nЗаряд: {Display.Percent(nearest.Soc)}\n{Display.Battery(nearest.BatteryW)}", ink, 12);
         var box = new Rect(x + 12, soc.Y, text.Width + 16, text.Height + 12);

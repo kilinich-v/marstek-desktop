@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Розклад" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{StaticResource PageBrush}">
     <StackPanel Margin="20" Width="470">
         <TextBlock x:Name="SourceText" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,14" />
         <WrapPanel>
@@ -30,8 +30,8 @@
         </WrapPanel>
         <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="Скасувати" IsCancel="True" Margin="0,0,8,0" />
-            <Button Content="Надіслати…" IsDefault="True" Click="OnSend" />
+            <Button Content="Скасувати" IsCancel="True" Style="{StaticResource Tile}" Margin="0,0,8,0" />
+            <Button Content="Надіслати…" IsDefault="True" Style="{StaticResource Primary}" Click="OnSend" />
         </StackPanel>
     </StackPanel>
 </Window>

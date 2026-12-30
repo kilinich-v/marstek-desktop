@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <Resource Include="Assets\*.jpg" />
   </ItemGroup>
 
   <ItemGroup>

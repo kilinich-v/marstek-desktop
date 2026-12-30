@@ -5,12 +5,12 @@ namespace Marstek.Desktop;
 /// <summary>Ukrainian wording for readings. A missing value is shown as a dash.</summary>
 internal static class Display
 {
-    private static readonly CultureInfo Uk = CultureInfo.GetCultureInfo("uk-UA");
+    public static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("uk-UA");
     private const double IdleWatts = 5;
 
-    public static string Percent(double? v) => v is { } x ? $"{x.ToString("0", Uk)} %" : "–";
-    public static string Watts(double? v) => v is { } x ? $"{x.ToString("#,0", Uk)} Вт" : "–";
-    public static string KiloWattHours(double? wh) => wh is { } x ? $"{(x / 1000).ToString("0.00", Uk)} кВт·год" : "–";
+    public static string Percent(double? v) => v is { } x ? $"{x.ToString("0", Culture)} %" : "–";
+    public static string Watts(double? v) => v is { } x ? $"{x.ToString("#,0", Culture)} Вт" : "–";
+    public static string KiloWattHours(double? wh) => wh is { } x ? $"{(x / 1000).ToString("0.00", Culture)} кВт·год" : "–";
 
     public static string Battery(double? outW) => outW switch
     {

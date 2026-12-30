@@ -3,6 +3,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using Marstek.Core;
 
 namespace Marstek.Desktop;
@@ -16,6 +19,10 @@ public partial class MainWindow : Window
     private readonly TrayIcon _tray;
     private StationMonitor? _monitor;
     private bool _exiting;
+    private int _rangeHours = 24;
+    private IInputElement? _drawerOpener;
+    private bool _drawerOpen;
+    private bool? _live;
 
     public MainWindow(string dataFolder)
     {
@@ -34,11 +41,13 @@ public partial class MainWindow : Window
         AutostartBox.Unchecked += OnAutostart;
         PinBox.Checked += OnPin;
         PinBox.Unchecked += OnPin;
+        Loaded += (_, _) => PlayEntrance();
+        IsVisibleChanged += (_, _) => ShowLive(_live);
     }
 
     public async void Start()
     {
-        DrawHistory();
+        DrawHistory(animate: true);
         if (string.IsNullOrWhiteSpace(_settings.Host)) await FindAsync();
         else Connect(_settings.Host, _settings.Port);
     }
@@ -48,7 +57,8 @@ public partial class MainWindow : Window
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
-        DrawHistory();
+        PlayEntrance();
+        DrawHistory(animate: true);
     }
 
     public void DisposeTray() => _tray.Dispose();
@@ -91,7 +101,7 @@ public partial class MainWindow : Window
         var monitor = new StationMonitor(new MarstekClient(host, port));
         monitor.Polled += ok => { if (monitor == _monitor) OnPolled(monitor, ok); };
         _monitor = monitor;
-        StatusText.Text = $"Підключення до {host}…";
+        SetStatus($"Підключення до {host}…");
         RefreshButton.IsEnabled = true;
         ControlPanel.IsEnabled = false;
         _ = monitor.RunAsync();
@@ -109,20 +119,20 @@ public partial class MainWindow : Window
 
         var last = monitor.Last;
         var stale = !ok;
-        StatusText.Text = ok
+        SetStatus(ok
             ? $"На зв’язку, оновлено о {last!.Time:HH:mm:ss}"
-            : $"{monitor.Error} {(last is null ? "Перевірте IP і чи ввімкнено Local API." : $"Останні дані о {last.Time:HH:mm:ss}.")}";
+            : $"{monitor.Error} {(last is null ? "Перевірте IP і чи ввімкнено Local API." : $"Останні дані о {last.Time:HH:mm:ss}.")}");
 
         var energy = last?.Energy;
         SocText.Text = Display.Percent(energy?.Soc);
-        SocBar.Value = energy?.Soc ?? 0;
+        SocBar.Show(energy?.Soc ?? 0, stale ? 0 : energy?.BatteryOutW ?? 0);
+        Scene.Show(energy, stale);
         StoredText.Text = energy is null ? "" : $"{Display.KiloWattHours(energy.StoredWh)} з {Display.KiloWattHours(energy.CapacityWh)}";
-        BatteryLabel.Text = energy?.BatteryOutW switch { > 5 => "Батарея: розряд", < -5 => "Батарея: заряджання", _ => "Батарея" };
-        BatteryText.Text = Display.Watts(Math.Abs(energy?.BatteryOutW ?? double.NaN) is var w && double.IsNaN(w) ? null : w);
-        GridLabel.Text = energy?.GridW switch { > 5 => "Мережа: віддача", < -5 => "Мережа: споживання", _ => "Мережа" };
-        GridText.Text = Display.Watts(energy?.GridW is { } g ? Math.Abs(g) : null);
-        BackupText.Text = Display.Watts(energy?.BackupW);
+        FlowText.Text = energy is null ? "" : Display.Battery(energy.BatteryOutW);
+        ShowLive(ok);
         ModeText.Text = Display.Mode(last?.Mode);
+        foreach (var (button, mode) in new[] { (AutoButton, "Auto"), (AiButton, "AI"), (UpsButton, "UPS"), (ManualButton, "Manual") })
+            button.Tag = last?.Mode == mode ? "active" : null;
 
         _tray.Update(energy?.Soc, stale, energy is null
             ? "Marstek: немає зв’язку"
@@ -131,38 +141,43 @@ public partial class MainWindow : Window
 
         if (!ok) return;
         try { _history.Append(new(last!.Time, energy!.Soc, energy.BatteryOutW, energy.GridW, energy.BackupW)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text += $". Історію не записано: {e.Message}"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus(StatusText.Text + $". Історію не записано: {e.Message}"); }
         if (IsVisible) DrawHistory();
     }
 
-    private void DrawHistory()
+    private void DrawHistory(bool animate = false)
     {
-        var hours = int.Parse((string)((ComboBoxItem)RangeBox.SelectedItem).Tag);
+        var hours = _rangeHours;
         var now = DateTimeOffset.Now;
-        try { Chart.Show(_history.Load(now.AddHours(-hours), now), now.AddHours(-hours), now); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text = $"Не вдалося прочитати історію: {e.Message}"; }
+        try { Chart.Show(_history.Load(now.AddHours(-hours), now), now.AddHours(-hours), now, animate); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus($"Не вдалося прочитати історію: {e.Message}"); }
     }
 
     private async Task RefreshAsync()
     {
         if (_monitor is null) return;
         RefreshButton.IsEnabled = false;
+        Animate(RefreshSpin, RotateTransform.AngleProperty, 360, 900, from: 0, repeat: true);
         try { await _monitor.RefreshAsync(); }
         catch (OperationCanceledException) { }
-        finally { RefreshButton.IsEnabled = true; }
+        finally
+        {
+            RefreshSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+            RefreshButton.IsEnabled = true;
+        }
     }
 
     private async Task FindAsync()
     {
         FindButton.IsEnabled = false;
-        StatusText.Text = "Шукаю станцію в мережі…";
+        SetStatus("Шукаю станцію в мережі…");
         try
         {
             if (!TryReadPort(out var port)) return;
             var found = await Discovery.FindAsync(port);
             if (found.Count == 0)
             {
-                StatusText.Text = "Станцію не знайдено. Увімкніть Local API у застосунку Marstek або введіть IP вручну.";
+                SetStatus("Станцію не знайдено. Увімкніть Local API у застосунку Marstek або введіть IP вручну.");
                 return;
             }
             HostBox.Text = found[0].Host;
@@ -174,7 +189,7 @@ public partial class MainWindow : Window
     private bool TryReadPort(out int port)
     {
         if (int.TryParse(PortBox.Text, out port) && port is > 0 and <= 65535) return true;
-        StatusText.Text = "Порт має бути числом від 1 до 65535.";
+        SetStatus("Порт має бути числом від 1 до 65535.");
         return false;
     }
 
@@ -189,7 +204,7 @@ public partial class MainWindow : Window
     private void SaveSettings()
     {
         try { _settings.Save(_settingsPath); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StatusText.Text = $"Налаштування не збережено: {e.Message}"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus($"Налаштування не збережено: {e.Message}"); }
     }
 
     /// <summary>Asks for confirmation, sends the command and reads the result back.</summary>
@@ -203,8 +218,7 @@ public partial class MainWindow : Window
             CommandText.Text = FirstLine(e.Message);
             return false;
         }
-        if (MessageBox.Show(this, question, "Підтвердьте зміну режиму", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
-            != MessageBoxResult.Yes) return false;
+        if (!ConfirmWindow.Ask(this, question)) return false;
 
         ControlPanel.IsEnabled = false;
         CommandText.Text = "Надсилаю команду…";
@@ -218,6 +232,9 @@ public partial class MainWindow : Window
         catch (StationTimeoutException) { CommandText.Text = "Станція не підтвердила команду. Перевірте режим вище, перш ніж повторювати."; }
         catch (StationException e) { CommandText.Text = $"Режим не змінено. {e.Message}"; }
         finally { ControlPanel.IsEnabled = true; }
+        // The result stays readable on the main screen after the panel is closed.
+        ResultText.Text = CommandText.Text;
+        ResultText.Visibility = Visibility.Visible;
         await RefreshAsync();
         return sent;
     }
@@ -242,7 +259,7 @@ public partial class MainWindow : Window
             CommandText.Text = "Введіть потужність і тривалість цілими додатними числами.";
             return;
         }
-        if (DirectionBox.SelectedIndex == 0) watts = -watts;
+        if (ChargeChoice.IsChecked == true) watts = -watts;
         await ApplyAsync(() => ModeCommand.Passive(watts, TimeSpan.FromMinutes(minutes)),
             $"Перемкнути станцію на задану потужність: {Display.Command(watts)} протягом {minutes} хв?");
     }
@@ -265,13 +282,14 @@ public partial class MainWindow : Window
     private void OnConnect(object sender, RoutedEventArgs e)
     {
         var host = HostBox.Text.Trim();
-        if (host.Length == 0) StatusText.Text = "Введіть IP станції.";
+        if (host.Length == 0) SetStatus("Введіть IP станції.");
         else if (TryReadPort(out var port)) SaveAndConnect(host, port);
     }
 
-    private void OnRangeChanged(object sender, SelectionChangedEventArgs e)
+    private void OnRangeChanged(object sender, RoutedEventArgs e)
     {
-        if (IsInitialized) DrawHistory();
+        _rangeHours = int.Parse((string)((RadioButton)sender).Tag);
+        if (IsInitialized) DrawHistory(animate: true);
     }
 
     private void OnOpenHistory(object sender, RoutedEventArgs e)
@@ -290,5 +308,111 @@ public partial class MainWindow : Window
         MessageBox.Show(this,
             "Windows не дозволила змінити показ іконки. Натисніть стрілку ^ біля годинника й перетягніть іконку на панель завдань.",
             "Іконка в треї", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void SetStatus(string text)
+    {
+        StatusText.Text = text;
+        ConnectionText.Text = text;
+    }
+
+    private void ShowLive(bool? live)
+    {
+        _live = live;
+        if (live is null) return;
+        StatusDot.Fill = new SolidColorBrush(live == true ? Color.FromRgb(0x2f, 0xd4, 0x67) : Color.FromRgb(0xeb, 0x62, 0x63));
+        // An endless animation keeps the renderer awake, so it stops in the tray.
+        if (live == true && IsVisible) Animate(StatusDot, OpacityProperty, 0.35, 1100, from: 1, repeat: true, autoReverse: true);
+        else StatusDot.BeginAnimation(OpacityProperty, null);
+    }
+
+    private void PlayEntrance()
+    {
+        FrameworkElement[] cards = [Scene, ChargeCard, ModeButton, ChartCard];
+        for (var i = 0; i < cards.Length; i++)
+        {
+            var shift = new TranslateTransform();
+            cards[i].RenderTransform = shift;
+            Animate(cards[i], OpacityProperty, 1, 350, from: 0, delay: i * 70);
+            Animate(shift, TranslateTransform.YProperty, 0, 450, from: 24, delay: i * 70);
+        }
+    }
+
+    /// <summary>Keeps the picture close to its own shape, so that no part of the scene is cut off.</summary>
+    private void OnOverviewSized(object sender, SizeChangedEventArgs e)
+    {
+        const double cardWidth = 336, tallest = 1.6, widest = 1.95;
+        var room = Math.Max(0, Overview.ActualWidth - cardWidth);
+        SceneRow.MaxHeight = Math.Max(200, room / tallest);
+        SceneColumn.Width = new GridLength(Math.Min(room, Overview.ActualHeight * widest));
+    }
+
+    private void OnOpenMode(object sender, RoutedEventArgs e) => OpenDrawer("Режим", ModePanel, (IInputElement)sender);
+    private void OnOpenSettings(object sender, RoutedEventArgs e) => OpenDrawer("Налаштування", SettingsPanel, (IInputElement)sender);
+
+    private void OpenDrawer(string title, UIElement panel, IInputElement opener)
+    {
+        _drawerOpener = opener;
+        _drawerOpen = true;
+        DrawerTitle.Text = title;
+        ModePanel.Visibility = panel == ModePanel ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanel.Visibility = panel == SettingsPanel ? Visibility.Visible : Visibility.Collapsed;
+        Overlay.Visibility = Visibility.Visible;
+        Animate(Scrim, OpacityProperty, 1, 200, from: 0);
+        Animate(DrawerSlide, TranslateTransform.XProperty, 0, 280, from: Drawer.Width);
+        CloseButton.Focus();
+    }
+
+    private void CloseDrawer()
+    {
+        _drawerOpen = false;
+        Animate(Scrim, OpacityProperty, 0, 180);
+        Animate(DrawerSlide, TranslateTransform.XProperty, Drawer.Width, 200, done: () => { if (!_drawerOpen) Overlay.Visibility = Visibility.Collapsed; });
+        _drawerOpener?.Focus();
+    }
+
+    private void OnCloseDrawer(object sender, RoutedEventArgs e) => CloseDrawer();
+    private void OnScrimClick(object sender, MouseButtonEventArgs e) => CloseDrawer();
+
+    private void OnOverlayKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        CloseDrawer();
+    }
+
+    /// <summary>Animates a property, or sets it at once when animations are turned off in Windows.</summary>
+    private static void Animate(IAnimatable target, DependencyProperty property, double to, double milliseconds,
+        double? from = null, double delay = 0, bool repeat = false, bool autoReverse = false, Action? done = null)
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            if (!repeat)
+            {
+                target.BeginAnimation(property, null);
+                ((DependencyObject)target).SetValue(property, to);
+            }
+            done?.Invoke();
+            return;
+        }
+        var animation = new DoubleAnimation
+        {
+            From = from, To = to, Duration = TimeSpan.FromMilliseconds(milliseconds), BeginTime = TimeSpan.FromMilliseconds(delay),
+            AutoReverse = autoReverse, EasingFunction = repeat ? null : new CubicEase(),
+        };
+        if (repeat) animation.RepeatBehavior = RepeatBehavior.Forever;
+        if (done is not null) animation.Completed += (_, _) => done();
+        target.BeginAnimation(property, animation);
+        // A delayed animation would otherwise show the final value until it begins.
+        if (delay > 0 && from is { } start)
+            target.BeginAnimation(property, new DoubleAnimationUsingKeyFrames
+            {
+                KeyFrames =
+                {
+                    new DiscreteDoubleKeyFrame(start, TimeSpan.Zero),
+                    new DiscreteDoubleKeyFrame(start, TimeSpan.FromMilliseconds(delay)),
+                    new EasingDoubleKeyFrame(to, TimeSpan.FromMilliseconds(delay + milliseconds), new CubicEase()),
+                },
+            });
     }
 }

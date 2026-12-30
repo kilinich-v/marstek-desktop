@@ -109,18 +109,18 @@
                     <Button Content="Розклад…" Click="OnSchedule" />
                 </WrapPanel>
                 <WrapPanel Margin="0,12,0,0">
-                    <TextBlock Text="Задана потужність" Width="150" VerticalAlignment="Center" />
+                    <TextBlock Text="Разова команда" Width="150" VerticalAlignment="Center" />
                     <ComboBox x:Name="DirectionBox" SelectedIndex="0" Width="130" AutomationProperties.Name="Напрям">
                         <ComboBoxItem Content="Заряджати" />
                         <ComboBoxItem Content="Розряджати" />
                     </ComboBox>
-                    <TextBox x:Name="WattsBox" Text="800" Width="80" Margin="8,0,6,0" AutomationProperties.Name="Потужність у ватах" />
+                    <TextBox x:Name="WattsBox" Width="80" Margin="8,0,6,0" AutomationProperties.Name="Потужність у ватах" />
                     <TextBlock Text="Вт протягом" VerticalAlignment="Center" />
                     <TextBox x:Name="MinutesBox" Text="60" Width="80" Margin="6,0" AutomationProperties.Name="Тривалість у хвилинах" />
                     <TextBlock Text="хв" VerticalAlignment="Center" />
                     <Button Content="Застосувати…" Margin="12,0,0,0" Click="OnPassive" />
                 </WrapPanel>
-                <TextBlock x:Name="CommandText" Style="{StaticResource Muted}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite" Text="Зміни надсилаються лише після підтвердження." />
+                <TextBlock x:Name="CommandText" Style="{StaticResource Muted}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite" Text="Потужність у разовій команді – це не ліміт станції. Зміни надсилаються лише після підтвердження." />
             </StackPanel>
         </Border>
 

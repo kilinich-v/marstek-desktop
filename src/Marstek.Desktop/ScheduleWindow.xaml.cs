@@ -34,13 +34,13 @@ public partial class ScheduleWindow : Window
         SourceText.Text = sent is null
             ? "Станція не повідомляє свій розклад. Цей період ще не надсилали з ПК, тож він може бути вже зайнятий у телефоні."
             : "Показано те, що востаннє надіслано з ПК. Зміни, зроблені в телефоні, тут не видно.";
-        var slot = sent ?? new ScheduleSlot(SlotBox.SelectedIndex, new(1, 0), new(6, 0), 127, -800, true);
+        var slot = sent ?? new ScheduleSlot(SlotBox.SelectedIndex, new(1, 0), new(6, 0), 127, 0, true);
         EnabledBox.IsChecked = slot.Enabled;
         StartBox.Text = slot.Start.ToString("HH:mm", CultureInfo.InvariantCulture);
         EndBox.Text = slot.End.ToString("HH:mm", CultureInfo.InvariantCulture);
         for (var i = 0; i < _days.Count; i++) _days[i].IsChecked = (slot.Days >> i & 1) == 1;
-        DirectionBox.SelectedIndex = slot.Watts < 0 ? 0 : 1;
-        WattsBox.Text = Math.Abs(slot.Watts).ToString();
+        DirectionBox.SelectedIndex = slot.Watts <= 0 ? 0 : 1;
+        WattsBox.Text = sent is null ? "" : Math.Abs(slot.Watts).ToString();
         ErrorText.Text = "";
     }
 
@@ -51,7 +51,10 @@ public partial class ScheduleWindow : Window
             ErrorText.Text = "Введіть час у форматі 08:30.";
             return;
         }
-        if (!int.TryParse(WattsBox.Text, out var watts) || watts < 0)
+        // Switching a slot off does not need a power value.
+        var watts = 0;
+        var powerMissing = EnabledBox.IsChecked != true && WattsBox.Text.Trim().Length == 0;
+        if (!powerMissing && (!int.TryParse(WattsBox.Text, out watts) || watts < 0))
         {
             ErrorText.Text = "Введіть потужність цілим додатним числом.";
             return;

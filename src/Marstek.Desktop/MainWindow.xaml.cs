@@ -129,6 +129,8 @@ public partial class MainWindow : Window
         Scene.Show(energy, stale);
         StoredText.Text = energy is null ? "" : $"{Display.KiloWattHours(energy.StoredWh)} з {Display.KiloWattHours(energy.CapacityWh)}";
         FlowText.Text = energy is null ? "" : Display.Battery(energy.BatteryOutW);
+        // Same colours as in the chart.
+        FlowText.Foreground = (Brush)FindResource(Display.Direction(energy?.BatteryOutW) switch { > 0 => "ChargingBrush", < 0 => "DischargingBrush", _ => "MutedBrush" });
         ShowLive(ok);
         ModeText.Text = Display.Mode(last?.Mode);
         foreach (var (button, mode) in new[] { (AutoButton, "Auto"), (AiButton, "AI"), (UpsButton, "UPS"), (ManualButton, "Manual") })

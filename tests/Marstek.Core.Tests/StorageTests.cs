@@ -40,4 +40,16 @@ public sealed class StorageTests : IDisposable
         Assert.Equal(2, all.Count);
         Assert.Single(store.Load(t.AddMinutes(1), t.AddHours(1)));
     }
+
+    [Fact]
+    public void Energy_splits_charge_and_discharge_and_skips_gaps()
+    {
+        var t = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
+        HistoryPoint At(double minutes, double? watts) => new(t.AddMinutes(minutes), 50, watts, null, null);
+        var (charged, discharged) = HistoryPoint.Energy(
+            [At(0, -1200), At(3, -1200), At(4, null), At(5, 600), At(8, 600), At(60, 600), At(63, 600)]);
+        Assert.Equal(60, charged, 3);
+        Assert.Equal(60, discharged, 3);
+        Assert.Equal((0, 0), HistoryPoint.Energy([]));
+    }
 }

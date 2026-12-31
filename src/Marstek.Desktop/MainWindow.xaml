@@ -51,7 +51,7 @@
                             <TextBlock x:Name="SocText" Text="–" FontSize="54" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" />
                             <local:SocBar x:Name="SocBar" Height="10" Margin="0,8,0,12" />
                             <TextBlock x:Name="StoredText" Foreground="{StaticResource InkBrush}" FontSize="15" />
-                            <TextBlock x:Name="FlowText" Style="{StaticResource Muted}" Margin="0,4,0,0" />
+                            <TextBlock x:Name="FlowText" Style="{StaticResource Muted}" FontSize="15" FontWeight="SemiBold" Margin="0,4,0,0" />
                         </StackPanel>
                     </Border>
                     <Button x:Name="ModeButton" Grid.Row="2" Style="{StaticResource Tile}" HorizontalContentAlignment="Stretch" Padding="20,16" BorderThickness="0" Click="OnOpenMode">

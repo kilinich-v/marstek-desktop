@@ -9,6 +9,8 @@
     <SolidColorBrush x:Key="LineBrush" Color="#26313D" />
     <SolidColorBrush x:Key="InkBrush" Color="#F2F5F8" />
     <SolidColorBrush x:Key="MutedBrush" Color="#93A1B0" />
+    <SolidColorBrush x:Key="ChargingBrush" Color="#00A888" />
+    <SolidColorBrush x:Key="DischargingBrush" Color="#338CED" />
     <SolidColorBrush x:Key="AccentBrush" Color="#19C7B1" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#16393A" />
 

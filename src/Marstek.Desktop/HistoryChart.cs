@@ -11,7 +11,6 @@ namespace Marstek.Desktop;
 public sealed class HistoryChart : FrameworkElement
 {
     private const double Left = 56, Right = 12, TitleHeight = 22, AxisHeight = 22, Gap = 14;
-    private static readonly TimeSpan MaxGap = TimeSpan.FromMinutes(5);
     private static readonly CultureInfo Uk = CultureInfo.GetCultureInfo("uk-UA");
 
     private IReadOnlyList<HistoryPoint> _points = [];
@@ -49,8 +48,8 @@ public sealed class HistoryChart : FrameworkElement
         var muted = Brush(dark ? "#9c9c9c" : "#666666");
         var grid = Pen(dark ? "#303030" : "#e7e7e7", 1);
         var axis = Pen(dark ? "#474747" : "#c2c2c2", 1);
-        var charge = Pen(dark ? "#00a888" : "#00b894", 2);
-        var watts = Pen(dark ? "#338ced" : "#257de0", 2);
+        // One colour per battery state, the same in both plots.
+        var states = new States(Pen(dark ? "#00a888" : "#00b894", 2), Pen(dark ? "#338ced" : "#257de0", 2), Pen(dark ? "#8b98a5" : "#77828c", 2));
 
         var plotHeight = (ActualHeight - 2 * TitleHeight - Gap - AxisHeight) / 2;
         var width = ActualWidth - Left - Right;
@@ -58,12 +57,16 @@ public sealed class HistoryChart : FrameworkElement
         var power = new Rect(Left, soc.Bottom + Gap + TitleHeight, width, plotHeight);
 
         Text(dc, "Заряд, %", 0, 0, ink, 12);
-        Text(dc, "Потужність батареї, Вт (вище нуля – розряд, нижче – заряджання)", 0, soc.Bottom + Gap, ink, 12);
+        Text(dc, "Потужність батареї, Вт (вгору – заряджання, вниз – розряд)", 0, soc.Bottom + Gap, ink, 12);
+        Legend(dc, states, ink);
 
-        var values = _points.Where(p => p.BatteryW is not null).Select(p => p.BatteryW!.Value).ToList();
+        // Charging points up here, so both plots rise together. The stored sign is the opposite.
+        var values = _points.Where(p => p.BatteryW is not null).Select(p => -p.BatteryW!.Value).ToList();
         var (low, high, step) = Scale(values);
-        Plot(dc, soc, 0, 100, 50, p => p.Soc, grid, axis, charge, muted);
-        Plot(dc, power, low, high, step, p => p.BatteryW, grid, axis, watts, muted);
+        Grid(dc, soc, 0, 100, 50, grid, axis, muted);
+        Grid(dc, power, low, high, step, grid, axis, muted);
+        PlotCharge(dc, soc, states, muted);
+        PlotPower(dc, power, low, high, states);
         TimeAxis(dc, power, muted);
 
         if (_points.Count == 0)
@@ -71,7 +74,7 @@ public sealed class HistoryChart : FrameworkElement
             Text(dc, "Дані з’являться після перших опитувань", soc.X + 12, soc.Y + soc.Height / 2 - 8, muted, 12);
             return;
         }
-        Hover(dc, soc, power, low, high, ink, axis, charge, watts, dark);
+        Hover(dc, soc, power, low, high, ink, axis, states, dark);
     }
 
     private static (double Low, double High, double Step) Scale(List<double> values)
@@ -87,49 +90,128 @@ public sealed class HistoryChart : FrameworkElement
     private double X(DateTimeOffset t, Rect plot) => plot.X + (t - _from) / (_to - _from) * plot.Width;
     private static double Y(double v, double low, double high, Rect plot) => plot.Bottom - (v - low) / (high - low) * plot.Height;
 
-    private void Plot(DrawingContext dc, Rect plot, double low, double high, double step,
-        Func<HistoryPoint, double?> value, Pen grid, Pen axis, Pen line, Brush muted)
+    private sealed record States(Pen Charging, Pen Discharging, Pen Idle)
+    {
+        public Pen Of(int direction) => direction > 0 ? Charging : direction < 0 ? Discharging : Idle;
+    }
+
+    private void Legend(DrawingContext dc, States states, Brush ink)
+    {
+        var (charged, discharged) = HistoryPoint.Energy(_points);
+        var x = ActualWidth - Right;
+        foreach (var (pen, name) in new[]
+        {
+            (states.Idle, "Очікування"),
+            (states.Discharging, $"Розряд {Display.KiloWattHours(discharged)}"),
+            (states.Charging, $"Заряджання {Display.KiloWattHours(charged)}"),
+        })
+        {
+            var text = Format(name, ink, 12);
+            x -= text.Width;
+            dc.DrawText(text, new(x, 0));
+            dc.DrawRoundedRectangle(pen.Brush, null, new Rect(x - 16, 4, 10, 10), 2, 2);
+            x -= 34;
+        }
+    }
+
+    private void Grid(DrawingContext dc, Rect plot, double low, double high, double step, Pen grid, Pen axis, Brush muted)
     {
         for (var v = low; v <= high + 0.001; v += step)
         {
             var y = Math.Round(Y(v, low, high, plot)) + 0.5;
             dc.DrawLine(v == 0 ? axis : grid, new(plot.X, y), new(plot.Right, y));
-            var label = Format(v.ToString("#,0", Uk), muted, 11);
+            var label = Format(Math.Abs(v).ToString("#,0", Uk), muted, 11);
             dc.DrawText(label, new(plot.X - 8 - label.Width, y - label.Height / 2));
         }
+    }
 
+    private void PushReveal(DrawingContext dc, Rect plot) =>
         dc.PushClip(new RectangleGeometry(new Rect(plot.X - 2, plot.Y - 2, (plot.Width + 4) * Reveal, plot.Height + 4)));
-        var color = ((SolidColorBrush)line.Brush).Color;
-        var zero = Y(0, low, high, plot);
-        // The fill is strongest at the line and fades towards zero, above and below it.
-        var fill = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new(0, plot.Y), EndPoint = new(0, plot.Bottom) };
-        fill.GradientStops.Add(new(color with { A = 90 }, 0));
-        fill.GradientStops.Add(new(color with { A = 8 }, (zero - plot.Y) / plot.Height));
-        fill.GradientStops.Add(new(color with { A = 90 }, 1));
-        foreach (var run in Runs(value))
+
+    /// <summary>Charge line, coloured by what the battery was doing. Gaps are bridged with a dashed line.</summary>
+    private void PlotCharge(DrawingContext dc, Rect plot, States states, Brush muted)
+    {
+        PushReveal(dc, plot);
+        Point At(HistoryPoint p) => new(X(p.Time, plot), Y(p.Soc!.Value, 0, 100, plot));
+        var dashed = new Pen(muted, 1.5) { DashStyle = new DashStyle([3, 3], 0) };
+        HistoryPoint? last = null;
+        foreach (var run in Runs(p => p.Soc))
         {
-            var points = run.Select(p => new Point(X(p.Time, plot), Y(p.Value, low, high, plot))).ToList();
-            // A lone reading still gets a visible dot.
-            if (points.Count == 1) points.Add(new(points[0].X + 0.1, points[0].Y));
-            dc.DrawGeometry(fill, null, Shape([new(points[0].X, zero), .. points, new(points[^1].X, zero)], true));
-            dc.DrawGeometry(null, line, Shape(points, false));
+            if (last is not null)
+            {
+                var (from, to) = (At(last), At(run[0]));
+                dc.DrawLine(dashed, from, to);
+                var label = Format("немає даних", muted, 11);
+                if (to.X - from.X > label.Width + 24)
+                    dc.DrawText(label, new((from.X + to.X - label.Width) / 2, Math.Min((from.Y + to.Y) / 2 + 5, plot.Bottom - label.Height)));
+            }
+            for (var i = 0; i < run.Count;)
+            {
+                var direction = Display.Direction(run[i].BatteryW);
+                var end = i;
+                while (end + 1 < run.Count && Display.Direction(run[end + 1].BatteryW) == direction) end++;
+                // Up to the first reading of the next state, so that the line has no breaks.
+                var points = run.Skip(i).Take(Math.Min(end + 1, run.Count - 1) - i + 1).Select(At).ToList();
+                if (points.Count == 1) points.Add(new(points[0].X + 0.1, points[0].Y));
+                var pen = states.Of(direction);
+                dc.DrawGeometry(Fade(pen, plot.Y, plot.Bottom), null, Shape([new(points[0].X, plot.Bottom), .. points, new(points[^1].X, plot.Bottom)], true));
+                dc.DrawGeometry(null, pen, Shape(points, false));
+                i = end + 1;
+            }
+            last = run[^1];
         }
         dc.Pop();
     }
 
-    /// <summary>Splits the data where readings are missing, so a gap stays a gap.</summary>
-    private IEnumerable<List<(DateTimeOffset Time, double Value)>> Runs(Func<HistoryPoint, double?> value)
+    /// <summary>Power around zero: the part above is charging, the part below is discharging.</summary>
+    private void PlotPower(DrawingContext dc, Rect plot, double low, double high, States states)
     {
-        var run = new List<(DateTimeOffset Time, double Value)>();
+        var zero = Y(0, low, high, plot);
+        var parts = new[]
+        {
+            (Pen: states.Charging, Area: new Rect(plot.X - 2, plot.Y - 2, plot.Width + 4, Math.Max(0, zero - plot.Y + 2)), Far: plot.Y),
+            (Pen: states.Discharging, Area: new Rect(plot.X - 2, zero, plot.Width + 4, Math.Max(0, plot.Bottom - zero + 2)), Far: plot.Bottom),
+        };
+        PushReveal(dc, plot);
+        foreach (var run in Runs(p => p.BatteryW))
+        {
+            var points = run.Select(p => new Point(X(p.Time, plot), Y(-p.BatteryW!.Value, low, high, plot))).ToList();
+            // A lone reading still gets a visible mark.
+            if (points.Count == 1) points.Add(new(points[0].X + 0.1, points[0].Y));
+            var area = Shape([new(points[0].X, zero), .. points, new(points[^1].X, zero)], true);
+            var line = Shape(points, false);
+            foreach (var part in parts)
+            {
+                if (Math.Abs(part.Far - zero) < 1) continue;
+                dc.PushClip(new RectangleGeometry(part.Area));
+                dc.DrawGeometry(Fade(part.Pen, part.Far, zero), null, area);
+                dc.DrawGeometry(null, part.Pen, line);
+                dc.Pop();
+            }
+        }
+        dc.Pop();
+    }
+
+    /// <summary>Fill that is strongest far from the axis and fades towards it.</summary>
+    private static LinearGradientBrush Fade(Pen pen, double strong, double weak)
+    {
+        var color = ((SolidColorBrush)pen.Brush).Color;
+        return new(color with { A = 120 }, color with { A = 30 }, new Point(0, strong), new Point(0, weak)) { MappingMode = BrushMappingMode.Absolute };
+    }
+
+    /// <summary>Splits the data where readings are missing, so a gap stays a gap.</summary>
+    private IEnumerable<List<HistoryPoint>> Runs(Func<HistoryPoint, double?> value)
+    {
+        var run = new List<HistoryPoint>();
         foreach (var p in _points)
         {
-            var v = value(p);
-            if (run.Count > 0 && (v is null || p.Time - run[^1].Time > MaxGap))
+            var known = value(p) is not null;
+            if (run.Count > 0 && (!known || p.Time - run[^1].Time > HistoryPoint.MaxGap))
             {
                 yield return run;
                 run = [];
             }
-            if (v is { } known) run.Add((p.Time, known));
+            if (known) run.Add(p);
         }
         if (run.Count > 0) yield return run;
     }
@@ -158,7 +240,7 @@ public sealed class HistoryChart : FrameworkElement
         }
     }
 
-    private void Hover(DrawingContext dc, Rect soc, Rect power, double low, double high, Brush ink, Pen axis, Pen charge, Pen watts, bool dark)
+    private void Hover(DrawingContext dc, Rect soc, Rect power, double low, double high, Brush ink, Pen axis, States states, bool dark)
     {
         if (_mouse is not { } mouse || mouse.X < soc.X || mouse.X > soc.Right) return;
         var nearest = _points.MinBy(p => Math.Abs(X(p.Time, soc) - mouse.X))!;
@@ -168,8 +250,9 @@ public sealed class HistoryChart : FrameworkElement
         dc.DrawLine(axis, new(x, soc.Y), new(x, power.Bottom));
         var surface = Brush(dark ? "#2b2b2b" : "#ffffff");
         var ring = new Pen(surface, 2);
-        if (nearest.Soc is { } s) dc.DrawEllipse(charge.Brush, ring, new(x, Y(s, 0, 100, soc)), 5, 5);
-        if (nearest.BatteryW is { } w) dc.DrawEllipse(watts.Brush, ring, new(x, Y(w, low, high, power)), 5, 5);
+        var state = states.Of(Display.Direction(nearest.BatteryW)).Brush;
+        if (nearest.Soc is { } s) dc.DrawEllipse(state, ring, new(x, Y(s, 0, 100, soc)), 5, 5);
+        if (nearest.BatteryW is { } w) dc.DrawEllipse(state, ring, new(x, Y(-w, low, high, power)), 5, 5);
 
         var text = Format($"{nearest.Time.ToLocalTime().ToString("dd.MM HH:mm", Uk)}\nЗаряд: {Display.Percent(nearest.Soc)}\n{Display.Battery(nearest.BatteryW)}", ink, 12);
         var box = new Rect(x + 12, soc.Y, text.Width + 16, text.Height + 12);

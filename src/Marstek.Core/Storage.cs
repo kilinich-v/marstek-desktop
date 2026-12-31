@@ -27,7 +27,26 @@ public sealed class Settings
     }
 }
 
-public sealed record HistoryPoint(DateTimeOffset Time, double? Soc, double? BatteryW, double? GridW, double? BackupW);
+public sealed record HistoryPoint(DateTimeOffset Time, double? Soc, double? BatteryW, double? GridW, double? BackupW)
+{
+    /// <summary>Readings further apart than this have a gap between them: nothing is known about that time.</summary>
+    public static readonly TimeSpan MaxGap = TimeSpan.FromMinutes(5);
+
+    /// <summary>Energy that went into and out of the battery while readings were being recorded.</summary>
+    public static (double ChargedWh, double DischargedWh) Energy(IReadOnlyList<HistoryPoint> points)
+    {
+        var (charged, discharged) = (0d, 0d);
+        for (var i = 1; i < points.Count; i++)
+        {
+            var span = points[i].Time - points[i - 1].Time;
+            if (span > MaxGap || points[i - 1].BatteryW is not { } a || points[i].BatteryW is not { } b) continue;
+            var half = span.TotalHours / 2;
+            charged += (Math.Max(0, -a) + Math.Max(0, -b)) * half;
+            discharged += (Math.Max(0, a) + Math.Max(0, b)) * half;
+        }
+        return (charged, discharged);
+    }
+}
 
 /// <summary>One CSV file per UTC day, one line per reading.</summary>
 public sealed class HistoryStore(string folder)

@@ -39,6 +39,8 @@ Windows-додаток для моніторингу та керування д�
 
 ## Розробка
 
+Методи Local API з прикладами відповідей: [docs/local-api.md](docs/local-api.md).
+
 ```powershell
 dotnet test tests/Marstek.Core.Tests
 dotnet run --project tools/Marstek.Emulator -- 31000

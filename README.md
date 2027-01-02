@@ -40,7 +40,7 @@ Windows-додаток для моніторингу та керування д�
 
 ## Розробка
 
-Методи Local API з прикладами відповідей: [docs/local-api.md](docs/local-api.md).
+Будова додатка й правила роботи зі станцією: [docs/architecture.md](docs/architecture.md). Методи Local API з прикладами відповідей: [docs/local-api.md](docs/local-api.md).
 
 ```powershell
 dotnet test tests/Marstek.Core.Tests

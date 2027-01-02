@@ -14,6 +14,8 @@ public sealed class EnergyScene : Animated
     // Positions in the picture as shares of its size, printed by tools/Marstek.SceneRenderer.
     private static readonly Point[] GridRoute = [new(0.1061, 0.5313), new(0.1090, 0.7140), new(0.0365, 0.9388), new(0.4846, 0.8660), new(0.4664, 0.8327)];
     private static readonly Point[] HomeRoute = [new(0.4902, 0.8296), new(0.5100, 0.8624), new(0.7338, 0.8306), new(0.6932, 0.7951), new(0.6942, 0.6624)];
+    // Past the battery: the grid feeds the house directly.
+    private static readonly Point[] BypassRoute = [.. GridRoute.Take(4), .. HomeRoute.Skip(1)];
     private static readonly Point[] BatteryWindow = [new(0.4570, 0.7965), new(0.4999, 0.7913), new(0.4999, 0.6508), new(0.4567, 0.6542)];
     private static readonly Point PylonTop = new(0.1055, 0.18), BatteryTop = new(0.478, 0.60), HouseTop = new(0.838, 0.19);
     private static readonly Point[] Stars = 
@@ -36,7 +38,7 @@ public sealed class EnergyScene : Animated
     private static readonly Pen Leader = MakeLeader();
 
     private double? _grid, _home, _out, _soc;
-    private bool _stale = true;
+    private bool _stale = true, _fromGrid;
     private double _shownSoc, _shownGrid, _shownHome, _shownOut, _light, _dim;
     private double _gridPhase, _homePhase, _time;
 
@@ -46,8 +48,9 @@ public sealed class EnergyScene : Animated
         RenderOptions.SetBitmapScalingMode(Backdrop, BitmapScalingMode.HighQuality);
     }
 
-    public void Show(EnergyStatus? energy, bool stale)
+    public void Show(EnergyStatus? energy, bool stale, bool fromGrid)
     {
+        _fromGrid = fromGrid;
         (_grid, _home, _out, _soc, _stale) = (energy?.GridW, energy?.BackupW, energy?.BatteryOutW, energy?.Soc, stale);
         AutomationProperties.SetName(this, energy is null
             ? "Схема енергії: даних немає"
@@ -56,7 +59,7 @@ public sealed class EnergyScene : Animated
     }
 
     private string GridCaption => _grid switch { > Idle => "Мережа: віддача", < -Idle => "Мережа: споживання", _ => "Мережа" };
-    private string BatteryCaption => _out switch { > Idle => "Батарея: розряд", < -Idle => "Батарея: заряджання", _ => "Батарея" };
+    private string BatteryCaption => _out switch { > Idle => "Батарея: розряд", < -Idle => "Батарея: заряджання", _ => _out is null ? "Батарея" : "Батарея: очікування" };
 
     protected override void Advance(double seconds)
     {
@@ -111,8 +114,12 @@ public sealed class EnergyScene : Animated
 
         dc.PushOpacity(1 - 0.55 * _dim);
         DrawLevel(dc, [.. BatteryWindow.Select(At)], unit);
-        DrawFlow(dc, [.. GridRoute.Select(At)], GridColor, _shownGrid, _gridPhase, _shownGrid > 0, unit);
-        DrawFlow(dc, [.. HomeRoute.Select(At)], HomeColor, _shownHome, _homePhase, false, unit);
+        if (_fromGrid) DrawFlow(dc, [.. BypassRoute.Select(At)], GridColor, _shownHome, _homePhase, false, unit);
+        else
+        {
+            DrawFlow(dc, [.. GridRoute.Select(At)], GridColor, _shownGrid, _gridPhase, _shownGrid > 0, unit);
+            DrawFlow(dc, [.. HomeRoute.Select(At)], HomeColor, _shownHome, _homePhase, false, unit);
+        }
         Label(dc, At(PylonTop), Display.Watts(_grid is null ? null : Math.Abs(_shownGrid)), GridCaption);
         Label(dc, At(BatteryTop), Display.Watts(_out is null ? null : Math.Abs(_shownOut)), BatteryCaption);
         Label(dc, At(HouseTop), Display.Watts(_home is null ? null : _shownHome), "Резервний вихід");

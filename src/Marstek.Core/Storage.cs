@@ -29,6 +29,9 @@ public sealed class Settings
 
 public sealed record HistoryPoint(DateTimeOffset Time, double? Soc, double? BatteryW, double? GridW, double? BackupW)
 {
+    /// <summary>The grid fed the backup output directly. Worked out by <see cref="Bypass"/>, not stored.</summary>
+    public bool FromGrid { get; init; }
+
     /// <summary>Readings further apart than this have a gap between them: nothing is known about that time.</summary>
     public static readonly TimeSpan MaxGap = TimeSpan.FromMinutes(5);
 

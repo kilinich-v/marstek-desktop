@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     private IInputElement? _drawerOpener;
     private bool _drawerOpen;
     private bool? _live;
+    private AnimationClock? _pulse;
+    private bool _fromGrid;
 
     public MainWindow(string dataFolder)
     {
@@ -42,7 +44,11 @@ public partial class MainWindow : Window
         PinBox.Checked += OnPin;
         PinBox.Unchecked += OnPin;
         Loaded += (_, _) => PlayEntrance();
-        IsVisibleChanged += (_, _) => ShowLive(_live);
+        IsVisibleChanged += (_, _) =>
+        {
+            ShowLive(_live);
+            if (_monitor is not null) _monitor.Fast = IsVisible;
+        };
     }
 
     public async void Start()
@@ -98,7 +104,7 @@ public partial class MainWindow : Window
     private void Connect(string host, int port)
     {
         _monitor?.Dispose();
-        var monitor = new StationMonitor(new MarstekClient(host, port));
+        var monitor = new StationMonitor(new MarstekClient(host, port)) { Fast = IsVisible };
         monitor.Polled += ok => { if (monitor == _monitor) OnPolled(monitor, ok); };
         _monitor = monitor;
         SetStatus($"Підключення до {host}…");
@@ -123,12 +129,22 @@ public partial class MainWindow : Window
             ? $"На зв’язку, оновлено о {last!.Time:HH:mm:ss}"
             : $"{monitor.Error} {(last is null ? "Перевірте IP і чи ввімкнено Local API." : $"Останні дані о {last.Time:HH:mm:ss}.")}");
 
-        var energy = last?.Energy;
+        // The file keeps what the station said. What it means is worked out on reading.
+        string? historyError = null;
+        if (ok)
+        {
+            var raw = last!.Energy;
+            try { _history.Append(new(last.Time, raw.Soc, raw.BatteryOutW, raw.GridW, raw.BackupW)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { historyError = e.Message; }
+            _fromGrid = IsFedFromGrid(last);
+        }
+        var energy = _fromGrid ? last?.Energy.FedFromGrid() : last?.Energy;
         SocText.Text = Display.Percent(energy?.Soc);
         SocBar.Show(energy?.Soc ?? 0, stale ? 0 : energy?.BatteryOutW ?? 0);
-        Scene.Show(energy, stale);
+        Scene.Show(energy, stale, _fromGrid);
         StoredText.Text = energy is null ? "" : $"{Display.KiloWattHours(energy.StoredWh)} з {Display.KiloWattHours(energy.CapacityWh)}";
-        FlowText.Text = energy is null ? "" : Display.Battery(energy.BatteryOutW);
+        var battery = _fromGrid ? "Очікування, будинок живиться від мережі" : Display.Battery(energy?.BatteryOutW);
+        FlowText.Text = energy is null ? "" : battery;
         // Same colours as in the chart.
         FlowText.Foreground = (Brush)FindResource(Display.Direction(energy?.BatteryOutW) switch { > 0 => "ChargingBrush", < 0 => "DischargingBrush", _ => "MutedBrush" });
         ShowLive(ok);
@@ -138,20 +154,32 @@ public partial class MainWindow : Window
 
         _tray.Update(energy?.Soc, stale, energy is null
             ? "Marstek: немає зв’язку"
-            : $"Marstek {Display.Percent(energy.Soc)}, {Display.KiloWattHours(energy.StoredWh)}\n{Display.Battery(energy.BatteryOutW)}"
+            : $"Marstek {Display.Percent(energy.Soc)}, {Display.KiloWattHours(energy.StoredWh)}\n{battery}"
               + (stale ? $"\nНемає зв’язку з {last!.Time:HH:mm}" : ""));
 
         if (!ok) return;
-        try { _history.Append(new(last!.Time, energy!.Soc, energy.BatteryOutW, energy.GridW, energy.BackupW)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus(StatusText.Text + $". Історію не записано: {e.Message}"); }
+        if (historyError is not null) SetStatus(StatusText.Text + $". Історію не записано: {historyError}");
         if (IsVisible) DrawHistory();
+    }
+
+    private bool IsFedFromGrid(Snapshot last)
+    {
+        try { return LoadHistory(last.Time, last.Time) is [.., { FromGrid: true }]; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private List<HistoryPoint> LoadHistory(DateTimeOffset from, DateTimeOffset to)
+    {
+        // Earlier readings are needed to judge the first ones. The file has whole seconds.
+        var points = Bypass.Mark(_history.Load(from.AddHours(-6), to), _monitor?.Last?.Energy.CapacityWh ?? 5120);
+        return [.. points.Where(p => p.Time >= from.AddSeconds(-1))];
     }
 
     private void DrawHistory(bool animate = false)
     {
         var hours = _rangeHours;
         var now = DateTimeOffset.Now;
-        try { Chart.Show(_history.Load(now.AddHours(-hours), now), now.AddHours(-hours), now, animate); }
+        try { Chart.Show(LoadHistory(now.AddHours(-hours), now), now.AddHours(-hours), now, animate); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus($"Не вдалося прочитати історію: {e.Message}"); }
     }
 
@@ -159,12 +187,12 @@ public partial class MainWindow : Window
     {
         if (_monitor is null) return;
         RefreshButton.IsEnabled = false;
-        Animate(RefreshSpin, RotateTransform.AngleProperty, 360, 900, from: 0, repeat: true);
+        var spin = StartEndless(RefreshSpin, RotateTransform.AngleProperty, new(0, 360, TimeSpan.FromMilliseconds(900)));
         try { await _monitor.RefreshAsync(); }
         catch (OperationCanceledException) { }
         finally
         {
-            RefreshSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+            StopEndless(RefreshSpin, RotateTransform.AngleProperty, ref spin);
             RefreshButton.IsEnabled = true;
         }
     }
@@ -324,8 +352,8 @@ public partial class MainWindow : Window
         if (live is null) return;
         StatusDot.Fill = new SolidColorBrush(live == true ? Color.FromRgb(0x2f, 0xd4, 0x67) : Color.FromRgb(0xeb, 0x62, 0x63));
         // An endless animation keeps the renderer awake, so it stops in the tray.
-        if (live == true && IsVisible) Animate(StatusDot, OpacityProperty, 0.35, 1100, from: 1, repeat: true, autoReverse: true);
-        else StatusDot.BeginAnimation(OpacityProperty, null);
+        if (live != true || !IsVisible) StopEndless(StatusDot, OpacityProperty, ref _pulse);
+        else _pulse ??= StartEndless(StatusDot, OpacityProperty, new(1, 0.35, TimeSpan.FromMilliseconds(1100)) { AutoReverse = true });
     }
 
     private void PlayEntrance()
@@ -383,26 +411,39 @@ public partial class MainWindow : Window
         CloseDrawer();
     }
 
+    private static AnimationClock? StartEndless(IAnimatable target, DependencyProperty property, DoubleAnimation animation)
+    {
+        if (!SystemParameters.ClientAreaAnimation) return null;
+        animation.RepeatBehavior = RepeatBehavior.Forever;
+        var clock = animation.CreateClock();
+        target.ApplyAnimationClock(property, clock);
+        return clock;
+    }
+
+    /// <summary>Stops the clock itself. One that is only detached keeps ticking, and using the CPU, until it is collected.</summary>
+    private static void StopEndless(IAnimatable target, DependencyProperty property, ref AnimationClock? clock)
+    {
+        clock?.Controller?.Stop();
+        target.ApplyAnimationClock(property, null);
+        clock = null;
+    }
+
     /// <summary>Animates a property, or sets it at once when animations are turned off in Windows.</summary>
     private static void Animate(IAnimatable target, DependencyProperty property, double to, double milliseconds,
-        double? from = null, double delay = 0, bool repeat = false, bool autoReverse = false, Action? done = null)
+        double? from = null, double delay = 0, Action? done = null)
     {
         if (!SystemParameters.ClientAreaAnimation)
         {
-            if (!repeat)
-            {
-                target.BeginAnimation(property, null);
-                ((DependencyObject)target).SetValue(property, to);
-            }
+            target.BeginAnimation(property, null);
+            ((DependencyObject)target).SetValue(property, to);
             done?.Invoke();
             return;
         }
         var animation = new DoubleAnimation
         {
             From = from, To = to, Duration = TimeSpan.FromMilliseconds(milliseconds), BeginTime = TimeSpan.FromMilliseconds(delay),
-            AutoReverse = autoReverse, EasingFunction = repeat ? null : new CubicEase(),
+            EasingFunction = new CubicEase(),
         };
-        if (repeat) animation.RepeatBehavior = RepeatBehavior.Forever;
         if (done is not null) animation.Completed += (_, _) => done();
         target.BeginAnimation(property, animation);
         // A delayed animation would otherwise show the final value until it begins.

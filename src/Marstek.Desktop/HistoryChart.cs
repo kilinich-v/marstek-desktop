@@ -188,6 +188,12 @@ public sealed class HistoryChart : FrameworkElement
                 dc.DrawGeometry(null, part.Pen, line);
                 dc.Pop();
             }
+            for (var i = 0; i < run.Count; i++)
+            {
+                var first = i;
+                while (i < run.Count && Display.Direction(run[i].BatteryW) == 0) i++;
+                if (i - first > 1) dc.DrawLine(states.Idle, points[first], points[i - 1]);
+            }
         }
         dc.Pop();
     }
@@ -254,7 +260,7 @@ public sealed class HistoryChart : FrameworkElement
         if (nearest.Soc is { } s) dc.DrawEllipse(state, ring, new(x, Y(s, 0, 100, soc)), 5, 5);
         if (nearest.BatteryW is { } w) dc.DrawEllipse(state, ring, new(x, Y(-w, low, high, power)), 5, 5);
 
-        var text = Format($"{nearest.Time.ToLocalTime().ToString("dd.MM HH:mm", Uk)}\nЗаряд: {Display.Percent(nearest.Soc)}\n{Display.Battery(nearest.BatteryW)}", ink, 12);
+        var text = Format($"{nearest.Time.ToLocalTime().ToString("dd.MM HH:mm", Uk)}\nЗаряд: {Display.Percent(nearest.Soc)}\n{Display.Battery(nearest.BatteryW)}{(nearest.FromGrid ? $"\nБудинок від мережі: {Display.Watts(nearest.BackupW)}" : "")}", ink, 12);
         var box = new Rect(x + 12, soc.Y, text.Width + 16, text.Height + 12);
         if (box.Right > ActualWidth) box.X = x - 12 - box.Width;
         dc.DrawRoundedRectangle(surface, axis, box, 4, 4);

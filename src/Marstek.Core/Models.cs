@@ -18,6 +18,9 @@ public sealed record EnergyStatus(
     /// </summary>
     public double? BatteryOutW =>
         GridW is null && BackupW is null ? null : (GridW ?? 0) + (BackupW ?? 0) - (SolarW ?? 0);
+
+    /// <summary>The same reading when the grid feeds the backup output directly, which the station reports as 0 W from the grid.</summary>
+    public EnergyStatus FedFromGrid() => this with { GridW = -BackupW };
 }
 
 public sealed record MeterStatus(bool Connected, double? TotalW);

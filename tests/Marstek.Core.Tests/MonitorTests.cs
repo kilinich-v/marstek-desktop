@@ -40,6 +40,76 @@ public class MonitorTests
         Assert.Null(monitor.Last.Mode);
     }
 
+    private static StationMonitor Paced(FakeStation s, int slowMs, int fastMs) => new(new("127.0.0.1", s.Port)
+    {
+        Timeout = TimeSpan.FromMilliseconds(100), MinGap = TimeSpan.Zero, ReadAttempts = 1,
+    }, TimeSpan.FromMilliseconds(slowMs), TimeSpan.FromMilliseconds(fastMs));
+
+    private static int Count(FakeStation s, string method) => s.Requests.Count(r => r["method"]!.ToString() == method);
+
+    [Fact]
+    public async Task Fast_pace_reads_only_the_energy_and_keeps_the_mode()
+    {
+        using var station = new FakeStation();
+        using var monitor = Paced(station, 60_000, 50);
+        monitor.Fast = true;
+        var run = monitor.RunAsync();
+        await Task.Delay(1000);
+        monitor.Dispose();
+        await run;
+        Assert.InRange(Count(station, "ES.GetStatus"), 4, 21);
+        Assert.Equal(1, Count(station, "ES.GetMode"));
+        Assert.Equal(1, Count(station, "EM.GetStatus"));
+        Assert.Equal("Manual", monitor.Last!.Mode);
+    }
+
+    [Fact]
+    public async Task Mode_is_still_read_at_the_slow_pace()
+    {
+        using var station = new FakeStation();
+        using var monitor = Paced(station, 400, 50);
+        monitor.Fast = true;
+        var run = monitor.RunAsync();
+        await Task.Delay(1500);
+        monitor.Dispose();
+        await run;
+        Assert.InRange(Count(station, "ES.GetMode"), 2, 5);
+    }
+
+    [Fact]
+    public async Task Turning_fast_on_wakes_a_waiting_monitor_and_off_slows_it()
+    {
+        using var station = new FakeStation();
+        using var monitor = Paced(station, 60_000, 50);
+        var run = monitor.RunAsync();
+        await Task.Delay(400);
+        Assert.Equal(1, Count(station, "ES.GetStatus"));
+        monitor.Fast = true;
+        await Task.Delay(600);
+        Assert.True(Count(station, "ES.GetStatus") > 2);
+        monitor.Fast = false;
+        await Task.Delay(200);
+        var after = Count(station, "ES.GetStatus");
+        await Task.Delay(400);
+        Assert.Equal(after, Count(station, "ES.GetStatus"));
+        monitor.Dispose();
+        await run;
+    }
+
+    [Fact]
+    public async Task Silent_station_is_polled_at_the_slow_pace()
+    {
+        using var station = new FakeStation { Override = _ => null };
+        using var monitor = Paced(station, 60_000, 50);
+        monitor.Fast = true;
+        var run = monitor.RunAsync();
+        await Task.Delay(800);
+        Assert.NotNull(monitor.Error);
+        Assert.Single(station.Requests);
+        monitor.Dispose();
+        await run;
+    }
+
     [Fact]
     public async Task Never_asks_for_the_battery_component()
     {
